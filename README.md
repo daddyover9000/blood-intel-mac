@@ -14,3 +14,7 @@ This independent project investigates reproducible Intel macOS support for the o
 The GitHub Actions workflow uses a standard free public 16 GB Ubuntu runner to emit compiler IR, followed by a 14 GB Intel macOS runner to link and test it. Source and the seed archive are SHA-256 checked. No private data, accounts, or model weights are required. A successful build must pass native version, project check, test and execution smoke tests before being offered as an experimental compiler. Use the workflow artifacts only after inspecting status, provenance and checksums.
 
 Local performance and compatibility still need verification on the actual 8 GiB Intel iMac. Do not replace an existing compiler or change operating-system settings. Upstream source remains under its upstream license; original project scripts and notes use MIT.
+
+## Bootstrap progress — 2026-12-28
+
+[Workflow run #1](https://github.com/daddyover9000/blood-intel-mac/actions/runs/52249847471) successfully emitted **279 LLVM IR shards** for the complete Blood 0.0.25 compiler using the pinned seed, `--dev`, and one worker. Emission completed in 322.77 seconds, with reported peak RSS 7,277,608 KiB (~6.94 GiB), zero process swaps, and exit 0. The [IR checkpoint artifact](https://github.com/daddyover9000/blood-intel-mac/actions/runs/52249847471/artifacts/18031922092) and diagnostics were saved by CI. Native Intel linking and smoke tests are still in progress; this is not yet a validated executable release.
