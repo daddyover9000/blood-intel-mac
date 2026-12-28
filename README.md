@@ -1,2 +1,16 @@
-# blood-intel-mac
-Reproducible Intel macOS support and bootstrap experiments for the open-source Blood language.
+# Blood on Intel macOS — experimental community port
+
+This independent project investigates reproducible Intel macOS support for the open-source [Blood language](https://github.com/anomalyco/blood), pinned to v0.0.25. It is not an official upstream release.
+
+## Findings
+
+- Upstream publishes Linux x86-64 and Apple Silicon toolchains, but no Intel macOS compiler archive. [Intel Mac support discussion](https://github.com/anomalyco/blood/issues/179) documents a real community cross-bootstrap and fixes for trap relocations and file-stat ABI.
+- A small Blood program was checked, tested and cross-compiled on Linux to 31 macOS x86-64 LLVM IR shards. Apple Clang 17 linked and executed the program on a 2019 Intel iMac; exit 0, 7.05 seconds, 44% peak system working RAM and zero new swap. This proves the generated-program route, **not** a complete native compiler.
+- The Alley Desk Blood Studio source passed the pinned compiler's check and all five VM tests; it also emitted Intel IR. Lint reported still-unwired exports and API advice, so the end-to-end studio is not yet qualified.
+- Full compiler IR emission on a 9.7 GiB Linux development host lost its session before completion, including a single-worker retry. Exact cause is unknown. Upstream [issue #3265](https://github.com/anomalyco/blood/issues/3265) reports potentially very high cold IR emission memory even with one worker.
+
+## Reproducible build experiment
+
+The GitHub Actions workflow uses a standard free public 16 GB Ubuntu runner to emit compiler IR, followed by a 14 GB Intel macOS runner to link and test it. Source and the seed archive are SHA-256 checked. No private data, accounts, or model weights are required. A successful build must pass native version, project check, test and execution smoke tests before being offered as an experimental compiler. Use the workflow artifacts only after inspecting status, provenance and checksums.
+
+Local performance and compatibility still need verification on the actual 8 GiB Intel iMac. Do not replace an existing compiler or change operating-system settings. Upstream source remains under its upstream license; original project scripts and notes use MIT.
