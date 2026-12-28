@@ -1,0 +1,138 @@
+name: Experimental Blood Intel Mac bootstrap
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/compiler.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-mac-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  emit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Obtain verified v0.0.25 seed and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/seed work/source
+          curl --fail --location --retry 2 -o work/seed.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz
+          echo '0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  work/seed.tar.gz' | sha256sum -c -
+          curl --fail --location --retry 2 -o work/source.tar.gz https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25
+          echo '26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca  work/source.tar.gz' | sha256sum -c -
+          tar -xzf work/seed.tar.gz -C work/seed
+          tar -xzf work/source.tar.gz -C work/source --strip-components=1
+          work/seed/blood --version
+          sh work/source/tools/stage-bootstrap-ws.sh "$PWD/work/bootstrap" "$PWD/work/source"
+      - name: Emit compiler IR with one worker (no native link)
+        shell: bash
+        run: |
+          set -euo pipefail
+          P="$PWD/work"
+          export BLOOD_THREADS=1 BLOOD_JOBS=1 BLOOD_CACHE_DIR="$RUNNER_TEMP/blood-cache" BLOOD_STD_STORE="$P/seed/std-store"
+          mkdir -p "$BLOOD_CACHE_DIR"
+          cd "$P/bootstrap"
+          /usr/bin/time -v timeout 300 "$P/seed/blood" --db "$RUNNER_TEMP/blood-db" load --stage-only . 2>&1 | tee "$P/load.log"
+          /usr/bin/time -v timeout 1800 "$P/seed/blood" --db "$RUNNER_TEMP/blood-db" build --dev blood.drive.main --target macos-x64 --emit ir -o "$P/compiler-ir" 2>&1 | tee "$P/emit.log"
+          test -f "$P/compiler-ir/MANIFEST.txt"
+          test -f "$P/compiler-ir/bootstrap.sh"
+          (cd "$P/compiler-ir" && sha256sum *.ll > IR-SHA256SUMS.txt)
+          cd "$P"
+          tar -czf compiler-ir.tar.gz compiler-ir source.tar.gz load.log emit.log
+          sha256sum compiler-ir.tar.gz > compiler-ir.sha256
+      - name: Save compiler IR checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-intel-compiler-ir
+          path: |
+            work/compiler-ir.tar.gz
+            work/compiler-ir.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiler-emit-diagnostics
+          path: |
+            work/load.log
+            work/emit.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  intel:
+    needs: emit
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Retrieve verified IR
+        uses: actions/download-artifact@v4
+        with:
+          name: blood-intel-compiler-ir
+          path: work
+      - name: Link native compiler and verify architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd work
+          shasum -a 256 -c compiler-ir.sha256
+          tar -xzf compiler-ir.tar.gz
+          cd compiler-ir
+          shasum -a 256 -c IR-SHA256SUMS.txt
+          CC=clang JOBS=1 sh bootstrap.sh 2>&1 | tee ../link.log
+          file blood0 | tee ../architecture.log
+          file blood0 | grep 'Mach-O.*x86_64'
+          ./blood0 --version | tee ../version.log
+      - name: Native compiler standard library and smoke project
+        shell: bash
+        run: |
+          set -euo pipefail
+          P="$PWD/work"
+          mkdir -p "$P/source" "$P/dist" "$RUNNER_TEMP/blood-cache"
+          echo '26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca  work/source.tar.gz' | shasum -a 256 -c -
+          tar -xzf "$P/source.tar.gz" -C "$P/source" --strip-components=1
+          sh "$P/source/tools/stage-bootstrap-ws.sh" "$P/bootstrap" "$P/source"
+          export BLOOD_THREADS=1 BLOOD_JOBS=1 BLOOD_CACHE_DIR="$RUNNER_TEMP/blood-cache"
+          cd "$P/bootstrap"
+          "$P/compiler-ir/blood0" --db "$RUNNER_TEMP/blood-db" load --stage-only . 2>&1 | tee "$P/native-load.log"
+          "$P/compiler-ir/blood0" --db "$RUNNER_TEMP/blood-db" build --std-store "$P/dist/std-store" 2>&1 | tee "$P/std-store.log"
+          cp "$P/compiler-ir/blood0" "$P/dist/blood"
+          cp "$P/source/LICENSE" "$P/dist/LICENSE"
+          export BLOOD_STD_STORE="$P/dist/std-store"
+          cd "$P"
+          mkdir -p smoke/src
+          printf 'Package { name: "smoke" }\n' > smoke/package.blood
+          printf 'namespace smoke\npub fn main() -> u8 { 0 }\ntest "native smoke" { assert 2 + 2 == 4 }\n' > smoke/src/smoke.blood
+          cd smoke
+          "$P/dist/blood" --db "$RUNNER_TEMP/blood-smoke-db" check 2>&1 | tee "$P/check.log"
+          "$P/dist/blood" --db "$RUNNER_TEMP/blood-smoke-db" test --engine vm 2>&1 | tee "$P/test.log"
+          "$P/dist/blood" --db "$RUNNER_TEMP/blood-smoke-db" build smoke.main -o "$P/smoke-native" 2>&1 | tee "$P/build.log"
+          "$P/smoke-native"
+          cd "$P"
+          cp architecture.log version.log check.log test.log build.log dist/
+          tar -czf blood-0.0.25-intel-mac-experimental.tar.gz -C dist .
+          shasum -a 256 blood-0.0.25-intel-mac-experimental.tar.gz > blood-0.0.25-intel-mac-experimental.sha256
+      - name: Save verified experimental compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-intel-mac-experimental
+          path: |
+            work/blood-0.0.25-intel-mac-experimental.tar.gz
+            work/blood-0.0.25-intel-mac-experimental.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save Intel diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intel mac diagnostics
+          path: work/*.log
+          if-no-files-found: ignore
+          retention-days: 14
