@@ -1,0 +1,99 @@
+name: Validate Intel Blood compiler from saved IR
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/compiler-validate.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: intel-mac-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Retrieve verified IR
+        uses: actions/download-artifact@v4
+        with:
+          name: blood-intel-compiler-ir
+          path: work
+          run-id: 52249847471
+          github-token: ${{ github.token }}
+      - name: Link native compiler and verify architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd work
+          shasum -a 256 -c compiler-ir.sha256
+          tar -xzf compiler-ir.tar.gz
+          cd compiler-ir
+          shasum -a 256 -c IR-SHA256SUMS.txt
+          CC=clang JOBS=1 sh bootstrap.sh 2>&1 | tee ../link.log
+          file blood0 | tee ../architecture.log
+          file blood0 | grep 'Mach-O.*x86_64'
+          ./blood0 --version | tee ../version.log
+      - name: Native compiler standard library and smoke project
+        shell: bash
+        run: |
+          set -euo pipefail
+          P="$PWD/work"
+          mkdir -p "$P/source" "$P/dist" "$RUNNER_TEMP/blood-cache"
+          echo '26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca  work/source.tar.gz' | shasum -a 256 -c -
+          tar -xzf "$P/source.tar.gz" -C "$P/source" --strip-components=1
+          sh "$P/source/tools/stage-bootstrap-ws.sh" "$P/bootstrap" "$P/source"
+          export BLOOD_THREADS=1 BLOOD_JOBS=1 BLOOD_CACHE_DIR="$RUNNER_TEMP/blood-cache"
+          cd "$P/bootstrap"
+          "$P/compiler-ir/blood0" --db "$RUNNER_TEMP/blood-db" load --stage-only . 2>&1 | tee "$P/native-load.log"
+          "$P/compiler-ir/blood0" --db "$RUNNER_TEMP/blood-db" build --std-store "$P/dist/std-store" 2>&1 | tee "$P/std-store.log"
+          cp "$P/compiler-ir/blood0" "$P/dist/blood"
+          cp "$P/source/LICENSE" "$P/dist/LICENSE"
+          export BLOOD_STD_STORE="$P/dist/std-store"
+          cd "$P"
+          tar -czf blood-native-linked-only.tar.gz -C dist .
+          shasum -a 256 blood-native-linked-only.tar.gz > blood-native-linked-only.sha256
+          mkdir -p smoke/src
+          printf 'Package { name: "smoke" }\n' > smoke/package.blood
+          printf 'namespace smoke\npub fn main() -> u8 { 0 }\ntest "native smoke" { assert 2u64 + 2u64 == 4u64 }\n' > smoke/src/smoke.blood
+          cd smoke
+          "$P/dist/blood" --db "$RUNNER_TEMP/blood-smoke-db" check 2>&1 | tee "$P/check.log"
+          "$P/dist/blood" --db "$RUNNER_TEMP/blood-smoke-db" test --engine vm 2>&1 | tee "$P/test.log"
+          "$P/dist/blood" --db "$RUNNER_TEMP/blood-smoke-db" build smoke.main -o "$P/smoke-native" 2>&1 | tee "$P/build.log"
+          "$P/smoke-native"
+          cd "$P"
+          cp architecture.log version.log check.log test.log build.log dist/
+          tar -czf blood-0.0.25-intel-mac-experimental.tar.gz -C dist .
+          shasum -a 256 blood-0.0.25-intel-mac-experimental.tar.gz > blood-0.0.25-intel-mac-experimental.sha256
+      - name: Save verified experimental compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-intel-mac-experimental
+          path: |
+            work/blood-0.0.25-intel-mac-experimental.tar.gz
+            work/blood-0.0.25-intel-mac-experimental.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve linked compiler checkpoint even if smoke fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-intel-linked-only
+          path: |
+            work/blood-native-linked-only.tar.gz
+            work/blood-native-linked-only.sha256
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Save Intel diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intel mac diagnostics
+          path: work/*.log
+          if-no-files-found: ignore
+          retention-days: 14
